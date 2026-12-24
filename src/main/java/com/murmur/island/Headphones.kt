@@ -127,18 +127,22 @@ object Headphones {
 }
 
 /**
- * Notices headphones coming and going. Three independent signals feed one debounced check, so a
- * missed broadcast on one OEM build never loses an event:
- *   AudioDeviceCallback (routing), Bluetooth ACL / battery broadcasts, and a poke from the service's 1 s tick.
- * [onEvent] fires on the main thread only when the connected device, or its battery level, really changed.
+ * Notices headphones coming and going. Three signals feed one debounced check, so a missed broadcast on
+ * one OEM build never loses an event: AudioDeviceCallback (routing), Bluetooth ACL / battery broadcasts, and
+ * an occasional poke from the service heartbeat. Everything is event driven; nothing polls at 1 Hz.
+ * [onEvent] fires only when the connected device, or its battery level, really changed; [onOuts] when the
+ * list of outputs changed. Results are cached in [hp] and [outs] so the UI never recomputes them.
  */
 class HeadphoneMonitor(
     private val c: Context,
     private val h: Handler,
-    private val onEvent: (prev: Hp, now: Hp) -> Unit
+    private val onEvent: (prev: Hp, now: Hp) -> Unit,
+    private val onOuts: () -> Unit
 ) {
     private val am = c.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private var last: Hp = Headphones.current(c)
+    var hp: Hp = Headphones.current(c); private set
+    var outs: JSONArray = Headphones.outputs(c); private set
+    private var outsSig = outs.toString()
     private var started = false
     private val check = Runnable { evaluate() }
 
@@ -171,10 +175,13 @@ class HeadphoneMonitor(
     }
 
     private fun evaluate() {
+        val o = Headphones.outputs(c)
+        val sig = o.toString()
+        if (sig != outsSig) { outs = o; outsSig = sig; onOuts() }
         val now = Headphones.current(c)
-        val prev = last
+        val prev = hp
         if (now.key != prev.key || now.battery != prev.battery) {
-            last = now
+            hp = now
             onEvent(prev, now)
         }
     }

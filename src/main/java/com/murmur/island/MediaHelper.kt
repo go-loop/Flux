@@ -43,8 +43,8 @@ object MediaHelper {
         l.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: l.firstOrNull()
     } catch (e: Exception) { null }   // SecurityException until notification access is granted
 
-    private fun media(c: Context): JSONObject? {
-        val k = ctl(c) ?: return null
+    private fun media(k: MediaController?): JSONObject? {
+        if (k == null) return null
         val m = k.metadata ?: return null
         val s = k.playbackState
         val now = SystemClock.elapsedRealtime()
@@ -54,10 +54,7 @@ object MediaHelper {
         var pos = (s?.position ?: 0L).coerceAtLeast(0L)
         if (s != null && playing) pos += ((now - s.lastPositionUpdateTime) * s.playbackSpeed).toLong()
         if (dur > 0) pos = pos.coerceAtMost(dur)
-        if (playing) {
-            lastPlayingAt = now
-            if (now - pausedAt > 3000) pausedByUs = false   // the user resumed on their own
-        }
+        if (playing) noteState(s)
         val q = JSONArray()
         k.queue?.take(40)?.forEach {
             q.put(JSONObject().put("id", it.queueId.toString())
@@ -80,7 +77,24 @@ object MediaHelper {
         }
     }
 
-    fun json(c: Context): String {
+    /** Called from the controller callback, also while the island is not on screen. */
+    fun noteState(s: PlaybackState?) {
+        if (s?.state == PlaybackState.STATE_PLAYING) {
+            val now = SystemClock.elapsedRealtime()
+            lastPlayingAt = now
+            if (now - pausedAt > 3000) pausedByUs = false   // the user resumed on their own
+        }
+    }
+
+    /** "Playing" for the purpose of showing the island. Buffering counts only right after playing (track changes). */
+    fun isActive(k: MediaController?): Boolean {
+        val s = k?.playbackState?.state ?: return false
+        if (s == PlaybackState.STATE_PLAYING) return true
+        return (s == PlaybackState.STATE_BUFFERING || s == PlaybackState.STATE_CONNECTING) &&
+            SystemClock.elapsedRealtime() - lastPlayingAt < 15_000
+    }
+
+    fun json(c: Context, k: MediaController?, hp: Hp, outs: JSONArray): String {
         val am = c.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val mx = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val bi = c.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -88,10 +102,11 @@ object MediaHelper {
         val sc = (bi?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100).coerceAtLeast(1)
         val plugged = (bi?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
         return JSONObject()
-            .put("media", media(c) ?: JSONObject.NULL)
-            .put("hp", Headphones.toJson(Headphones.current(c)))
+            .put("media", media(k) ?: JSONObject.NULL)
+            .put("p", c.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT)
+            .put("hp", Headphones.toJson(hp))
             .put("hpe", Headphones.eventJson())
-            .put("outs", Headphones.outputs(c))
+            .put("outs", outs)
             .put("auto", Prefs.of(c).getBoolean(Prefs.AUTO, true))
             .put("vol", am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / mx)
             .put("tb", JSONObject().put("l", lvl * 100 / sc).put("c", plugged))
